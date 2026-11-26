@@ -4,6 +4,8 @@ VoxelCopter is a Comanche-style voxel terrain game and mission sandbox built on 
 
 <img width="3791" height="1916" alt="image" src="https://github.com/user-attachments/assets/8d26a3ea-f627-4486-9f1d-06aae32356a2" />
 
+Play it live: https://voxel-copter.vercel.app
+
 Here's a video of it working: https://www.youtube.com/watch?v=SSuNQPGqLec 
 
 ## What this is

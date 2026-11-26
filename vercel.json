@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "true",
+  "buildCommand": "if command -v bun >/dev/null 2>&1; then bun run build:voxelvibe; fi && rm -rf dist && mkdir -p dist && cp src/web/index.html dist/index.html && cp -r src/web/public/. dist/ && rm -f dist/.gitkeep",
+  "outputDirectory": "dist",
+  "rewrites": [
+    {
+      "source": "/src/web/public/:path*",
+      "destination": "/:path*"
+    }
+  ]
+}
