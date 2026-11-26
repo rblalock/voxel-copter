@@ -32,14 +32,12 @@ export const GAME_STATES = {
 	FREEPLAY: 'freeplay',
 	SETTINGS: 'settings',
 	ACHIEVEMENTS: 'achievements',
-	LEADERBOARD: 'leaderboard',
 	HOWTO: 'howto',
 	BRIEFING: 'briefing',
 	PLAYING: 'playing',
 	PAUSED: 'paused',
 	VICTORY: 'victory',
 	DEFEAT: 'defeat',
-	MISSION_GENERATOR: 'mission_generator',
 	CUSTOM_MISSION: 'custom_mission'
 } as const;
 

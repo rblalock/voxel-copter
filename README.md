@@ -1,6 +1,6 @@
 # voxel-copter
 
-VoxelCopter is a Comanche-style voxel terrain game and mission sandbox built on Agentuity. It renders classic heightmap terrain in the browser and layers missions, AI-generated objectives, and a map editor on top.
+VoxelCopter is a Comanche-style voxel terrain game and mission sandbox. It renders classic heightmap terrain in the browser and layers campaign missions, free play, and a map editor on top.
 
 <img width="3791" height="1916" alt="image" src="https://github.com/user-attachments/assets/8d26a3ea-f627-4486-9f1d-06aae32356a2" />
 
@@ -20,7 +20,6 @@ Here's a video of it working: https://www.youtube.com/watch?v=SSuNQPGqLec
 - Terrain rendering uses a VoxelSpace-style heightmap ray-caster driven by color/height map pairs in `src/web/public/maps/` (`C*.png` color, `D*.png` height).
 - Missions are loaded from `src/web/public/missions/*.json` and merged with scripted objectives and events at runtime.
 - `src/web/public/mapeditor.html` loads the same maps to place spawns, objectives, and events, exporting JSON.
-- Agentuity routes power AI mission generation and debriefs (`src/api/mission/route.ts`) plus global stats/leaderboards (`src/api/stats/route.ts`).
 - Shared constants are bundled from `src/voxelvibe/index.ts` into `src/web/public/game.js` via `bun run build`.
 
 ## Project layout

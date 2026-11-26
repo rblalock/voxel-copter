@@ -257,14 +257,12 @@
             FREEPLAY: 'freeplay',
             SETTINGS: 'settings',
             ACHIEVEMENTS: 'achievements',
-            LEADERBOARD: 'leaderboard',
             HOWTO: 'howto',
             BRIEFING: 'briefing',
             PLAYING: 'playing',
             PAUSED: 'paused',
             VICTORY: 'victory',
             DEFEAT: 'defeat',
-            MISSION_GENERATOR: 'mission_generator',
             CUSTOM_MISSION: 'custom_mission'
         };
 
@@ -280,15 +278,6 @@
         let playtimeAccumulator = 0;
         let lastMissionElapsed = 0;
         let activeMission = null;
-        let activeAIMission = null;
-        let aiMission = null;
-        let pendingAIMission = null;
-        let aiMissionBaseIndex = 0;
-        let aiMissionMapIndex = null;
-        let isGeneratingMission = false;
-        let missionGeneratorInput = '';
-        let missionGeneratorCursor = true;
-        let missionGeneratorCursorTime = 0;
         let customMissionConfig = null;
         const CUSTOM_MISSION_KEY = 'voxelcopter_map_editor';
         
@@ -330,53 +319,14 @@
         let invertY = false;
 
         // ============================================
-        // GLOBAL STATS + LEADERBOARD
+        // SESSION STATS + TELEMETRY
         // ============================================
-        async function postStatsEvent(event) {
-            try {
-                await fetch('/api/stats/event', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(event)
-                });
-            } catch (e) {
-                console.warn('Failed to post stats event:', e);
-            }
-        }
-
-        async function fetchGlobalStats() {
-            try {
-                const response = await fetch('/api/stats');
-                if (response.ok) {
-                    return await response.json();
-                }
-            } catch (e) {
-                console.warn('Failed to fetch global stats:', e);
-            }
-            return null;
-        }
-
-        let cachedGlobalStats = null;
-        let lastStatsFetch = 0;
-        let lastLeaderboardName = localStorage.getItem('voxelcopter_playerName') || 'Pilot';
-
-        function refreshGlobalStatsIfNeeded() {
-            const now = performance.now();
-            if (now - lastStatsFetch > 30000 || !cachedGlobalStats) {
-                fetchGlobalStats().then((stats) => {
-                    if (stats) cachedGlobalStats = stats;
-                });
-                lastStatsFetch = now;
-            }
-        }
-
         let sessionStats = {
             kills: 0,
             deaths: 0,
             score: 0,
             shotsFired: 0,
-            hits: 0,
-            submitted: false
+            hits: 0
         };
 
         // Session telemetry
@@ -400,8 +350,7 @@
                 deaths: 0,
                 score: 0,
                 shotsFired: 0,
-                hits: 0,
-                submitted: false
+                hits: 0
             };
         }
 
@@ -437,51 +386,12 @@
             }
         }
 
-        function submitSessionScore(finalScore) {
-            if (godMode) return;  // Don't allow god mode scores
-            if (sessionStats.submitted || !finalScore || finalScore <= 0) return;
-            sessionStats.submitted = true;
-            const defaultName = lastLeaderboardName || 'Pilot';
-            const nameInput = prompt('Enter your name for the leaderboard:', defaultName);
-            const playerName = (nameInput && nameInput.trim()) ? nameInput.trim() : 'Anonymous';
-            lastLeaderboardName = playerName;
-            localStorage.setItem('voxelcopter_playerName', playerName);
-            
-            // Get current map index from selector
-            const mapSelectorEl = document.getElementById('mapSelector');
-            const currentMap = mapSelectorEl ? parseInt(mapSelectorEl.value) : 1;
-            
-            // Determine mission info
-            const missionNum = currentMissionIndex >= 0 ? currentMissionIndex + 1 : 0;
-            const missionName = currentMissionIndex >= 0 ? `Mission ${missionNum}` : 'Free Play';
-            
-            postStatsEvent({ 
-                type: 'high_score', 
-                score: finalScore, 
-                name: playerName,
-                mission: missionNum,
-                missionName: missionName,
-                map: currentMap,
-                mapName: `Map ${currentMap}`,
-                kills: sessionStats.kills,
-                missionsCompleted: missionComplete ? 1 : 0
-            });
-        }
-
         function calculateAccuracy() {
             const hasTelemetry = telemetry.shotsFired > 0 || telemetry.shotsHit > 0;
             const shots = hasTelemetry ? telemetry.shotsFired : sessionStats.shotsFired;
             const hits = hasTelemetry ? telemetry.shotsHit : sessionStats.hits;
             if (!shots) return 0;
             return Math.max(0, Math.min(100, Math.round((hits / shots) * 100)));
-        }
-
-        function trackEvent(name, properties) {
-            try {
-                window.agentuityAnalytics?.track(name, properties);
-            } catch (e) {
-                // Silently ignore analytics errors
-            }
         }
 
         let showOnboardingHints = true;
@@ -498,60 +408,8 @@
             return activeMission || MISSIONS[currentMissionIndex];
         }
 
-        function normalizeDifficulty(difficulty) {
-            if (difficulty === 'normal') return 'medium';
-            if (difficulty === 'easy' || difficulty === 'medium' || difficulty === 'hard' || difficulty === 'extreme') {
-                return difficulty;
-            }
-            return 'medium';
-        }
-
-        function deriveTargetCounts(aiConfig) {
-            const counts = { tanks: 0, soldiers: 0, buildings: 0, sams: 0 };
-            if (!aiConfig || !Array.isArray(aiConfig.entities)) return counts;
-            for (const spec of aiConfig.entities) {
-                const typeKey = String(spec.type || '').toUpperCase();
-                const rawCount = Number(spec.count || 0);
-                const count = Number.isFinite(rawCount) ? rawCount : 0;
-                if (typeKey === 'TANK') counts.tanks += count;
-                if (typeKey === 'SOLDIER') counts.soldiers += count;
-                if (typeKey === 'SNIPER') counts.soldiers += count;  // Snipers count as soldiers
-                if (typeKey === 'BUILDING') counts.buildings += count;
-                if (typeKey === 'SAM_SITE') counts.sams += count;
-            }
-            return counts;
-        }
-
-        function buildMissionFromAI(aiConfig, baseMission) {
-            const counts = deriveTargetCounts(aiConfig);
-            const base = baseMission || MISSIONS[0];
-            return {
-                ...base,
-                name: 'AI OPERATION',
-                briefing: aiConfig.briefing || base.briefing,
-                briefingDelta: aiConfig.briefingDelta || base.briefingDelta,
-                objectives: Array.isArray(aiConfig.objectives) && aiConfig.objectives.length > 0 ? aiConfig.objectives : base.objectives,
-                difficulty: normalizeDifficulty(aiConfig.difficulty || base.difficulty),
-                timeLimit: typeof aiConfig.timeLimit === 'number' ? aiConfig.timeLimit : base.timeLimit,
-                targets: {
-                    tanks: counts.tanks,
-                    buildings: counts.buildings,
-                    sams: counts.sams
-                },
-                targetsDelta: {
-                    soldiers: counts.soldiers,
-                    buildings: counts.buildings,
-                    sams: counts.sams
-                },
-                rewards: base.rewards
-            };
-        }
-
         function getBriefingMission() {
             const baseMission = MISSIONS[currentMissionIndex] || MISSIONS[0];
-            if (pendingAIMission) {
-                return buildMissionFromAI(pendingAIMission, baseMission);
-            }
             
             // Try to merge cached layout data for more accurate briefing display
             if (baseMission.layoutFile && missionLayoutCache[baseMission.layoutFile]) {
@@ -591,53 +449,6 @@
             const mission = getActiveMission();
             if (!mission || !Array.isArray(mission.objectives)) return 0;
             return mission.objectives.length;
-        }
-
-        async function generateAIMission(prompt, difficulty = 'normal') {
-            if (isGeneratingMission) return null;
-
-            isGeneratingMission = true;
-            const mapIndex = MISSIONS[currentMissionIndex]?.map ?? 0;
-            aiMissionMapIndex = mapIndex;
-
-            try {
-                const response = await fetch('/api/mission/generate', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        prompt,
-                        mode: gameMode,
-                        difficulty,
-                        mapIndex
-                    })
-                });
-
-                if (response.ok) {
-                    const data = await response.json();
-                    if (data.success) {
-                        aiMission = data.mission;
-                        // Use currentMissionIndex if valid, otherwise default to 0
-                        aiMissionBaseIndex = (currentMissionIndex >= 0 && currentMissionIndex < MISSIONS.length) ? currentMissionIndex : 0;
-                        // Auto-start the mission immediately
-                        if (gameState === GAME_STATES.MISSION_GENERATOR) {
-                            pendingAIMission = aiMission;
-                            aiMission = null;
-                            currentMissionIndex = aiMissionBaseIndex;
-                            playMenuConfirmSound();
-                            startTransition(GAME_STATES.PLAYING, 900, {
-                                hold: true,
-                                onSwitch: () => startMission(currentMissionIndex, { onReady: releaseTransition })
-                            });
-                        }
-                        return data.mission;
-                    }
-                }
-            } catch (e) {
-                console.warn('Failed to generate AI mission.');
-            } finally {
-                isGeneratingMission = false;
-            }
-            return null;
         }
 
         // ============================================
@@ -2291,7 +2102,7 @@
         let comancheTriggerHeld = false;
 
         // Menu navigation state
-        const MAIN_MENU_OPTIONS = ['MODE', 'CAMPAIGN', 'RANDOM MISSION', 'FREE PLAY', 'AI MISSION', 'MAP EDITOR', 'SETTINGS', 'ACHIEVEMENTS', 'LEADERBOARD', 'HOW TO PLAY'];
+        const MAIN_MENU_OPTIONS = ['MODE', 'CAMPAIGN', 'RANDOM MISSION', 'FREE PLAY', 'MAP EDITOR', 'SETTINGS', 'ACHIEVEMENTS', 'HOW TO PLAY'];
         const FREEPLAY_OPTIONS = ['LAUNCH FREE PLAY', 'BACK TO MENU'];
         const PAUSE_OPTIONS = ['RESUME [ESC]', 'RESTART MISSION', 'QUIT TO MENU'];
         const SETTINGS_ITEMS = [
@@ -2308,7 +2119,6 @@
         let freePlaySelectionIndex = 0;
         let settingsSelectionIndex = 0;
         let pauseSelectionIndex = 0;
-        let leaderboardScrollOffset = 0;
         let menuButtons = [];
         let settingsControls = [];
         let pauseButtons = [];
@@ -3355,26 +3165,6 @@
             }
             
             if (gameState === GAME_STATES.MENU) {
-                if (e.code === 'KeyG' && !e.repeat) {
-                    if (isGeneratingMission) return true;
-                    // Open mission generator menu instead of using prompt()
-                    missionGeneratorInput = '';
-                    playMenuConfirmSound();
-                    startTransition(GAME_STATES.MISSION_GENERATOR, 400);
-                    return true;
-                }
-                if (e.code === 'Enter' && aiMission && !isGeneratingMission) {
-                    pendingAIMission = aiMission;
-                    aiMission = null;
-                    currentMissionIndex = aiMissionBaseIndex;
-                    playMenuConfirmSound();
-                    // Auto-start AI mission immediately instead of going to briefing
-                    startTransition(GAME_STATES.PLAYING, 900, {
-                        hold: true,
-                        onSwitch: () => startMission(currentMissionIndex, { onReady: releaseTransition })
-                    });
-                    return true;
-                }
                 if (e.code === 'ArrowUp') {
                     menuSelectionIndex = (menuSelectionIndex - 1 + MAIN_MENU_OPTIONS.length) % MAIN_MENU_OPTIONS.length;
                     playMenuNavigateSound();
@@ -3511,54 +3301,12 @@
                     startTransition(GAME_STATES.MENU, 500);
                     return true;
                 }
-            } else if (gameState === GAME_STATES.LEADERBOARD) {
-                if (e.code === 'ArrowUp') {
-                    leaderboardScrollOffset = Math.max(0, leaderboardScrollOffset - 1);
-                    playMenuNavigateSound();
-                    return true;
-                }
-                if (e.code === 'ArrowDown') {
-                    leaderboardScrollOffset += 1; // Will be clamped in render
-                    playMenuNavigateSound();
-                    return true;
-                }
-                if (e.code === 'Enter' || e.code === 'Escape') {
-                    playMenuConfirmSound();
-                    leaderboardScrollOffset = 0; // Reset scroll when leaving
-                    startTransition(GAME_STATES.MENU, 500);
-                    return true;
-                }
             } else if (gameState === GAME_STATES.HOWTO) {
                 if (e.code === 'Enter' || e.code === 'Escape') {
                     playMenuConfirmSound();
                     startTransition(GAME_STATES.MENU, 500);
                     return true;
                 }
-            } else if (gameState === GAME_STATES.MISSION_GENERATOR) {
-                // Handle text input for mission description
-                if (e.code === 'Escape') {
-                    playMenuConfirmSound();
-                    missionGeneratorInput = '';
-                    startTransition(GAME_STATES.MENU, 400);
-                    return true;
-                }
-                if (e.code === 'Enter' && !isGeneratingMission) {
-                    if (missionGeneratorInput.trim().length > 0) {
-                        playMenuConfirmSound();
-                        generateAIMission(missionGeneratorInput.trim(), 'normal');
-                    }
-                    return true;
-                }
-                if (e.code === 'Backspace') {
-                    missionGeneratorInput = missionGeneratorInput.slice(0, -1);
-                    return true;
-                }
-                // Handle regular character input
-                if (e.key.length === 1 && missionGeneratorInput.length < 100) {
-                    missionGeneratorInput += e.key;
-                    return true;
-                }
-                return true;  // Consume all keys in this state
             } else if (gameState === GAME_STATES.CUSTOM_MISSION) {
                 if (e.code === 'Escape') {
                     playMenuConfirmSound();
@@ -3585,13 +3333,7 @@
                 }
                 if (e.code === 'Escape') {
                     playMenuConfirmSound();
-                    if (pendingAIMission) {
-                        aiMission = pendingAIMission;
-                        pendingAIMission = null;
-                        startTransition(GAME_STATES.MENU, 500);
-                    } else {
-                        startTransition(GAME_STATES.CAMPAIGN, 500);
-                    }
+                    startTransition(GAME_STATES.CAMPAIGN, 500);
                     return true;
                 }
             } else if (gameState === GAME_STATES.PLAYING) {
@@ -3655,18 +3397,14 @@
             } else if (gameState === GAME_STATES.VICTORY) {
                 if (e.code === 'Enter') {
                     playMenuConfirmSound();
-                    if (activeAIMission) {
-                        startTransition(GAME_STATES.MENU, 700);
+                    const availableMissions = getCampaignMissionIndices();
+                    const currentIdx = availableMissions.indexOf(currentMissionIndex);
+                    if (currentIdx >= 0 && currentIdx < availableMissions.length - 1) {
+                        campaignSelectionIndex = currentIdx + 1;
+                        currentMissionIndex = availableMissions[campaignSelectionIndex];
+                        startTransition(GAME_STATES.BRIEFING, 700);
                     } else {
-                        const availableMissions = getCampaignMissionIndices();
-                        const currentIdx = availableMissions.indexOf(currentMissionIndex);
-                        if (currentIdx >= 0 && currentIdx < availableMissions.length - 1) {
-                            campaignSelectionIndex = currentIdx + 1;
-                            currentMissionIndex = availableMissions[campaignSelectionIndex];
-                            startTransition(GAME_STATES.BRIEFING, 700);
-                        } else {
-                            startTransition(GAME_STATES.MENU, 700);
-                        }
+                        startTransition(GAME_STATES.MENU, 700);
                     }
                     return true;
                 }
@@ -3678,9 +3416,6 @@
             } else if (gameState === GAME_STATES.DEFEAT) {
                 if (e.code === 'Enter') {
                     playMenuConfirmSound();
-                    if (activeAIMission) {
-                        pendingAIMission = activeAIMission;
-                    }
                     startTransition(GAME_STATES.PLAYING, 900, {
                         hold: true,
                         onSwitch: () => startMission(currentMissionIndex, { onReady: releaseTransition })
@@ -3950,22 +3685,16 @@
                 freePlaySelectionIndex = 0;
                 startTransition(GAME_STATES.FREEPLAY, 600);
             } else if (index === 4) {
-                // AI MISSION - open mission generator
-                missionGeneratorInput = '';
-                startTransition(GAME_STATES.MISSION_GENERATOR, 400);
-            } else if (index === 5) {
                 // MAP EDITOR - open mapeditor.html in a new window
                 const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
                 const editorUrl = isLocal ? '/src/web/public/mapeditor.html' : '/mapeditor.html';
                 window.open(editorUrl, '_blank');
-            } else if (index === 6) {
+            } else if (index === 5) {
                 settingsSelectionIndex = 0;
                 startTransition(GAME_STATES.SETTINGS, 600);
-            } else if (index === 7) {
+            } else if (index === 6) {
                 startTransition(GAME_STATES.ACHIEVEMENTS, 600);
-            } else if (index === 8) {
-                startTransition(GAME_STATES.LEADERBOARD, 600);
-            } else if (index === 9) {
+            } else if (index === 7) {
                 startTransition(GAME_STATES.HOWTO, 600);
             }
         }
@@ -3985,9 +3714,6 @@
 
         function restartCurrentMode() {
             if (currentMissionIndex >= 0) {
-                if (activeAIMission) {
-                    pendingAIMission = activeAIMission;
-                }
                 startMission(currentMissionIndex, { onReady: releaseTransition });
             } else {
                 startFreePlay({ onReady: releaseTransition });
@@ -4001,7 +3727,6 @@
             gameState = GAME_STATES.MENU;
             menuSelectionIndex = 0;
             activeMission = null;
-            activeAIMission = null;
         }
         
         function resizeCanvas() {
@@ -4701,8 +4426,6 @@
             SOLDIER.isSprinting = false;
             resetSoldierWeapons();
 
-            trackEvent('mode_switch', { from: previousMode, to: gameMode });
-
             return true;
         }
 
@@ -4718,8 +4441,6 @@
 
         function enterHeli() {
             if (!canEnterHeli()) return false;
-
-            const previousMode = gameMode;
 
             // Switch to Comanche mode
             playerState.mode = GAME_MODES.COMANCHE;
@@ -4737,8 +4458,6 @@
             camera.forwardSpeed = 0;
             camera.lateralSpeed = 0;
             camera.verticalSpeed = 0;
-
-            trackEvent('mode_switch', { from: previousMode, to: gameMode });
 
             return true;
         }
@@ -4885,12 +4604,8 @@
                 return;
             }
             currentMissionIndex = missionIndex;
-            const baseMission = MISSIONS[missionIndex];
-            const mission = pendingAIMission ? buildMissionFromAI(pendingAIMission, baseMission) : baseMission;
+            const mission = MISSIONS[missionIndex];
             activeMission = mission;
-            activeAIMission = pendingAIMission;
-            pendingAIMission = null;
-            aiMission = null;
             
             // Show loading
             const loadingEl = document.getElementById('loading');
@@ -4900,22 +4615,18 @@
             // IMPORTANT: Load layout JSON FIRST to get the correct mapIndex
             // Don't rely on preload cache - it might not be ready
             let missionLayout = null;
-            if (baseMission.layoutFile) {
-                missionLayout = await loadMissionLayout(baseMission.layoutFile);
+            if (mission.layoutFile) {
+                missionLayout = await loadMissionLayout(mission.layoutFile);
             }
             
             // Determine which map to load:
-            // 1. AI mission map index (if generating AI mission)
-            // 2. Layout file's mapIndex (loaded above) - NOTE: JSON uses 1-based, game uses 0-based
-            // 3. Hardcoded mission.map as fallback
+            // 1. Layout file's mapIndex (loaded above) - NOTE: JSON uses 1-based, game uses 0-based
+            // 2. Hardcoded mission.map as fallback
             let mapIndex = mission.map;
-            if (activeAIMission && typeof aiMissionMapIndex === 'number') {
-                mapIndex = aiMissionMapIndex;
-            } else if (missionLayout && typeof missionLayout.mapIndex === 'number') {
+            if (missionLayout && typeof missionLayout.mapIndex === 'number') {
                 // Convert from 1-based (JSON) to 0-based (game internal)
                 mapIndex = missionLayout.mapIndex - 1;
             }
-            aiMissionMapIndex = null;
             loadMapForMission(mapIndex, async () => {
                 // Reset player state
                 playerHealth = maxPlayerHealth;
@@ -4963,9 +4674,7 @@
                 targetingSystem.reset();
                 
                 // Spawn mission targets using the layout we already loaded
-                if (activeAIMission) {
-                    applyAIMission(activeAIMission);
-                } else if (missionLayout) {
+                if (missionLayout) {
                     // Apply the mission layout from JSON file (already loaded above)
                     applyMissionLayout(missionLayout, mission);
                 } else {
@@ -4984,12 +4693,6 @@
                 // Hide loading and start playing
                 loadingEl.style.display = 'none';
                 gameState = GAME_STATES.PLAYING;
-
-                trackEvent('game_start', {
-                    mode: gameMode,
-                    missionId: currentMissionIndex,
-                    difficulty: mission ? mission.difficulty : null
-                });
                 
                 // Start rotor sound
                 startRotorSound();
@@ -5003,7 +4706,6 @@
             // Map is already loaded from menu background, so start immediately
 
             activeMission = null;
-            activeAIMission = null;
             
             // Reset player state
             playerHealth = maxPlayerHealth;
@@ -5071,12 +4773,6 @@
             missionStartTime = 0;
             missionTime = 0;
             currentMissionIndex = -1;  // Indicate free play mode
-
-            trackEvent('game_start', {
-                mode: gameMode,
-                missionId: currentMissionIndex,
-                difficulty: null
-            });
             
             // Hide loading and start playing immediately
             document.getElementById('loading').style.display = 'none';
@@ -5094,7 +4790,6 @@
             const onMapLoaded = () => {
                 // Use startFreePlay logic but with the random map already loaded
                 activeMission = null;
-                activeAIMission = null;
                 
                 // Reset player state
                 playerHealth = maxPlayerHealth;
@@ -5164,14 +4859,6 @@
                 missionTime = 0;
                 currentMissionIndex = -1;  // Free play style
                 
-                trackEvent('game_start', {
-                    mode: gameMode,
-                    missionId: -1,
-                    missionType: 'random',
-                    mapIndex: randomMapIndex,
-                    difficulty: null
-                });
-                
                 // Start playing
                 document.getElementById('loading').style.display = 'none';
                 gameState = GAME_STATES.PLAYING;
@@ -5232,7 +4919,6 @@
                     timeLimit: 0,  // No time limit for custom missions
                     targets: {}
                 };
-                activeAIMission = null;
 
                 playerHealth = maxPlayerHealth;
                 score = 0;
@@ -5299,12 +4985,6 @@
                 missionStartTime = 0;
                 missionTime = 0;
                 currentMissionIndex = -2;  // Indicate custom mission mode (-1 = free play, -2 = custom)
-
-                trackEvent('game_start', {
-                    mode: gameMode,
-                    missionId: 'custom',
-                    difficulty: config.difficulty || 'medium'
-                });
 
                 // Hide loading and start playing
                 loadingEl.style.display = 'none';
@@ -5977,67 +5657,6 @@
             }
         }
 
-        function applyAIMission(mission) {
-            if (!mission) return;
-
-            if (mission.weather) {
-                weatherCondition = mission.weather;
-            }
-
-            if (mission.timeLimit) {
-                missionTime = mission.timeLimit;
-            }
-
-            world.stamps = [];
-            world.airports = [];
-            world.bases = [];
-            world.helipads = [];
-            airportSpawnTimers = {};
-            helipadSpawnTimers = {};
-
-            for (let i = 0; i < (mission.airportCount || 1); i++) {
-                const spot = findFlatSpot(300, 30, 15, 512, 512, 250 + i * 150);
-                if (spot) {
-                    const heading = Math.random() * Math.PI * 2;
-                    const result = generateAirport(spot.x, spot.y, heading);
-                    if (result.airport) {
-                        world.stamps.push(...result.stamps);
-                    }
-                }
-            }
-
-            for (let i = 0; i < (mission.baseCount || 2); i++) {
-                const spot = findFlatSpot(300, 20, 20, 512, 512, 200 + i * 100);
-                if (spot) {
-                    const sizes = ['small', 'medium', 'large'];
-                    const size = sizes[Math.floor(Math.random() * sizes.length)];
-                    const result = generateBase(spot.x, spot.y, FACTIONS.ENEMY, size);
-                    world.stamps.push(...result.stamps);
-                }
-            }
-
-            // Generate friendly helipad at player start position for resupply
-            const homeHelipad = generateHelipad(512, 512, FACTIONS.FRIENDLY);
-            world.stamps.push(...homeHelipad.stamps);
-
-            if (world.stamps.length > 0) {
-                applyMissionStamps(world.stamps);
-            }
-
-            if (Array.isArray(mission.entities)) {
-                for (const entitySpec of mission.entities) {
-                    const typeKey = String(entitySpec.type || '').toUpperCase();
-                    const rawCount = Number(entitySpec.count || 0);
-                    const count = Math.max(0, Number.isFinite(rawCount) ? rawCount : 0);
-                    if (TARGET_TYPES[typeKey]) {
-                        for (let i = 0; i < count; i++) {
-                            spawnTarget(typeKey);
-                        }
-                    }
-                }
-            }
-        }
-
         function spawnAircraftFromAirport(airport) {
             if (!airport || airport.faction !== FACTIONS.ENEMY) return null;
 
@@ -6215,8 +5834,6 @@
                     recordHighScore(scoreInfo.totalScore);
                     checkAchievements('mission_complete', { noDamage: missionNoDamage, elapsed });
                     sessionStats.score = scoreInfo.totalScore;
-                    postStatsEvent({ type: 'mission_complete', count: 1 });
-                    submitSessionScore(scoreInfo.totalScore);
                 }
                 playVictoryStinger();
                 startTransition(GAME_STATES.VICTORY, 900, {
@@ -6227,17 +5844,8 @@
             } else {
                 isPlayerDead = true;
                 defeatReason = reason;
-                if (reason && reason !== 'TIME EXPIRED') {
-                    trackEvent('player_death', {
-                        mode: gameMode,
-                        missionId: currentMissionIndex,
-                        cause: reason
-                    });
-                }
                 updateStats('totalDeaths', 1);
                 sessionStats.deaths += 1;
-                postStatsEvent({ type: 'death', count: 1 });
-                submitSessionScore(score);
                 playDefeatStinger();
                 startTransition(GAME_STATES.DEFEAT, 900, {
                     onSwitch: () => {
@@ -6245,16 +5853,6 @@
                     }
                 });
             }
-
-            trackEvent('game_end', {
-                mode: gameMode,
-                missionId: currentMissionIndex,
-                victory: victory,
-                score: finalScore,
-                kills: sessionStats.kills,
-                accuracy: calculateAccuracy(),
-                timeElapsed: timeElapsed
-            });
 
         }
         
@@ -7525,12 +7123,6 @@
                             id: target.id 
                         });
                         
-                        trackEvent('kill', {
-                            targetType: target.type,
-                            weapon: gameMode === GAME_MODES.DELTA ? soldierWeapon.current : currentWeapon,
-                            mode: gameMode
-                        });
-                        postStatsEvent({ type: 'kill', count: 1 });
                         updateStats('totalKills', 1);
                         if (target.type === 'tank') updateStats('tanksDestroyed', 1);
                         if (target.type === 'sam') updateStats('samsDestroyed', 1);
@@ -7632,12 +7224,6 @@
                                     score += target.points;
                                     sessionStats.score += target.points;
                                     sessionStats.kills += 1;
-                                    trackEvent('kill', {
-                                        targetType: target.type,
-                                        weapon: gameMode === GAME_MODES.DELTA ? soldierWeapon.current : currentWeapon,
-                                        mode: gameMode
-                                    });
-                                    postStatsEvent({ type: 'kill', count: 1 });
                                     updateStats('totalKills', 1);
                                 if (target.type === 'tank') updateStats('tanksDestroyed', 1);
                                 if (target.type === 'sam') updateStats('samsDestroyed', 1);
@@ -9006,54 +8592,6 @@
             ctx.fillText(modeLabel, rect.x + rect.width / 2, rect.y + rect.height / 2 + 6);
         }
 
-        function renderLeaderboard(stats) {
-            if (!stats || !stats.leaderboard || !stats.totals) return;
-
-            // Position in top-right corner
-            const panelW = 300;
-            const panelH = 300;
-            const panelX = screenWidth - panelW - 20;  // Right side with margin
-            const panelY = 10;                          // Top with small margin
-
-            ctx.fillStyle = 'rgba(0, 20, 0, 0.9)';
-            ctx.fillRect(panelX, panelY, panelW, panelH);
-            ctx.strokeStyle = '#0f0';
-            ctx.lineWidth = 2;
-            ctx.strokeRect(panelX, panelY, panelW, panelH);
-
-            ctx.font = 'bold 16px Courier New';
-            ctx.fillStyle = '#0f0';
-            ctx.textAlign = 'center';
-            ctx.fillText('GLOBAL LEADERBOARD', panelX + panelW / 2, panelY + 25);
-
-            ctx.font = '12px Courier New';
-            ctx.fillStyle = '#0a0';
-            ctx.fillText(`Total Kills: ${stats.totals.kills} | Deaths: ${stats.totals.deaths}`, panelX + panelW / 2, panelY + 45);
-            ctx.fillText(`Missions Completed: ${stats.totals.missionsCompleted}`, panelX + panelW / 2, panelY + 60);
-
-            ctx.textAlign = 'left';
-            ctx.font = '11px Courier New';
-            let y = panelY + 85;
-
-            for (let i = 0; i < Math.min(10, stats.leaderboard.length); i++) {
-                const entry = stats.leaderboard[i];
-                const rank = i + 1;
-                ctx.fillStyle = rank <= 3 ? '#ff0' : '#0f0';
-                ctx.fillText(`${rank}.`, panelX + 15, y);
-                ctx.fillText(entry.name.substring(0, 12), panelX + 40, y);
-                ctx.textAlign = 'right';
-                ctx.fillText(entry.score.toLocaleString(), panelX + panelW - 15, y);
-                ctx.textAlign = 'left';
-                y += 18;
-            }
-
-            if (stats.leaderboard.length === 0) {
-                ctx.fillStyle = '#0a0';
-                ctx.textAlign = 'center';
-                ctx.fillText('No scores yet - be the first!', panelX + panelW / 2, panelY + 100);
-            }
-        }
-
         function renderTitleOverlay() {
             ctx.save();
             menuButtons = [];
@@ -9138,162 +8676,6 @@
             ctx.textAlign = 'center';
             ctx.fillText('ARROW KEYS + ENTER', centerX, controlsY);
 
-            ctx.restore();
-        }
-
-        function renderAIMissionUI() {
-            const panelX = 50;
-            const panelY = screenHeight - 200;
-            const panelW = 300;
-            const panelH = 150;
-
-            ctx.fillStyle = 'rgba(0, 20, 0, 0.9)';
-            ctx.fillRect(panelX, panelY, panelW, panelH);
-            ctx.strokeStyle = '#0f0';
-            ctx.lineWidth = 2;
-            ctx.strokeRect(panelX, panelY, panelW, panelH);
-
-            ctx.font = 'bold 14px Courier New';
-            ctx.fillStyle = '#0f0';
-            ctx.textAlign = 'left';
-            ctx.fillText('AI MISSION GENERATOR', panelX + 15, panelY + 25);
-
-            ctx.font = '11px Courier New';
-            ctx.fillStyle = '#0a0';
-            ctx.fillText('Press G to generate custom mission', panelX + 15, panelY + 50);
-            ctx.fillText('Examples:', panelX + 15, panelY + 70);
-            ctx.fillText('- "night raid on enemy base"', panelX + 15, panelY + 85);
-            ctx.fillText('- "defend against air attack"', panelX + 15, panelY + 100);
-            ctx.fillText('- "stealth mission, few enemies"', panelX + 15, panelY + 115);
-
-            if (isGeneratingMission) {
-                ctx.fillStyle = '#ff0';
-                ctx.fillText('Generating mission...', panelX + 15, panelY + 135);
-            } else if (aiMission) {
-                ctx.fillStyle = '#0f0';
-                ctx.fillText('Mission ready! Press ENTER to start', panelX + 15, panelY + 135);
-            }
-        }
-
-        function renderMissionGeneratorOverlay() {
-            ctx.save();
-            // Clear menuButtons for this overlay - we'll add our own
-            menuButtons = [];
-            
-            const centerX = screenWidth / 2;
-            const centerY = screenHeight / 2;
-            const boxWidth = 500;
-            const boxHeight = 320;
-            const boxX = centerX - boxWidth / 2;
-            const boxY = centerY - boxHeight / 2;
-            
-            drawMenuPanel(boxX, boxY, boxWidth, boxHeight, 'AI MISSION GENERATOR');
-            
-            // Instructions
-            ctx.font = '14px Courier New';
-            ctx.fillStyle = '#0f0';
-            ctx.textAlign = 'center';
-            ctx.fillText('Describe your custom mission scenario', centerX, boxY + 60);
-            
-            ctx.font = '12px Courier New';
-            ctx.fillStyle = '#0a0';
-            ctx.fillText('The AI will generate enemies, objectives, and conditions', centerX, boxY + 85);
-            
-            // Examples
-            ctx.textAlign = 'left';
-            ctx.fillStyle = '#0a0';
-            ctx.fillText('Examples:', boxX + 30, boxY + 115);
-            ctx.font = '11px Courier New';
-            ctx.fillText('• "Night raid on enemy base with heavy defenses"', boxX + 30, boxY + 135);
-            ctx.fillText('• "Defend against incoming air attack"', boxX + 30, boxY + 150);
-            ctx.fillText('• "Stealth mission, minimal enemies, fog"', boxX + 30, boxY + 165);
-            
-            // Input field
-            const inputX = boxX + 30;
-            const inputY = boxY + 195;
-            const inputW = boxWidth - 60;
-            const inputH = 30;
-            
-            ctx.fillStyle = 'rgba(0, 40, 0, 0.8)';
-            ctx.fillRect(inputX, inputY, inputW, inputH);
-            ctx.strokeStyle = '#0f0';
-            ctx.lineWidth = 2;
-            ctx.strokeRect(inputX, inputY, inputW, inputH);
-            
-            // Blinking cursor
-            missionGeneratorCursorTime += 16;
-            if (missionGeneratorCursorTime > 500) {
-                missionGeneratorCursor = !missionGeneratorCursor;
-                missionGeneratorCursorTime = 0;
-            }
-            
-            ctx.font = '14px Courier New';
-            ctx.fillStyle = '#0f0';
-            ctx.textAlign = 'left';
-            const displayText = missionGeneratorInput + (missionGeneratorCursor ? '_' : '');
-            ctx.fillText(displayText, inputX + 8, inputY + 20);
-            
-            // Buttons
-            ctx.textAlign = 'center';
-            
-            // Generate button
-            const genBtnX = centerX - 120;
-            const genBtnY = boxY + 245;
-            const genBtnW = 100;
-            const genBtnH = 32;
-            
-            const canGenerate = missionGeneratorInput.trim().length > 0 && !isGeneratingMission;
-            const genBtnHovered = hitTest({ x: genBtnX, y: genBtnY, width: genBtnW, height: genBtnH }, mouseX, mouseY);
-            ctx.fillStyle = canGenerate ? (genBtnHovered ? 'rgba(0, 100, 0, 0.8)' : 'rgba(0, 80, 0, 0.7)') : 'rgba(0, 30, 0, 0.5)';
-            ctx.fillRect(genBtnX, genBtnY, genBtnW, genBtnH);
-            ctx.strokeStyle = canGenerate ? '#0f0' : '#050';
-            ctx.strokeRect(genBtnX, genBtnY, genBtnW, genBtnH);
-            ctx.fillStyle = canGenerate ? '#0f0' : '#050';
-            ctx.font = 'bold 14px Courier New';
-            ctx.fillText('GENERATE', genBtnX + genBtnW / 2, genBtnY + 21);
-            
-            // Add generate button to menuButtons for click handling
-            menuButtons.push({
-                x: genBtnX, y: genBtnY, width: genBtnW, height: genBtnH,
-                onClick: () => {
-                    if (canGenerate) {
-                        generateAIMission(missionGeneratorInput.trim(), 'normal');
-                    }
-                }
-            });
-            
-            // Cancel button
-            const cancelBtnX = centerX + 20;
-            const cancelBtnHovered = hitTest({ x: cancelBtnX, y: genBtnY, width: genBtnW, height: genBtnH }, mouseX, mouseY);
-            ctx.fillStyle = cancelBtnHovered ? 'rgba(0, 50, 0, 0.7)' : 'rgba(0, 30, 0, 0.6)';
-            ctx.fillRect(cancelBtnX, genBtnY, genBtnW, genBtnH);
-            ctx.strokeStyle = '#0a0';
-            ctx.strokeRect(cancelBtnX, genBtnY, genBtnW, genBtnH);
-            ctx.fillStyle = '#0a0';
-            ctx.fillText('CANCEL', cancelBtnX + genBtnW / 2, genBtnY + 21);
-            
-            // Add cancel button to menuButtons for click handling
-            menuButtons.push({
-                x: cancelBtnX, y: genBtnY, width: genBtnW, height: genBtnH,
-                onClick: () => {
-                    missionGeneratorInput = '';
-                    startTransition(GAME_STATES.MENU, 400);
-                }
-            });
-            
-            // Status message
-            ctx.font = '12px Courier New';
-            ctx.textAlign = 'center';
-            if (isGeneratingMission) {
-                ctx.fillStyle = '#ff0';
-                ctx.fillText('Generating mission... please wait', centerX, boxY + boxHeight - 25);
-            } else if (aiMission) {
-                ctx.fillStyle = '#0f0';
-                ctx.fillText('Mission ready! Return to menu and press ENTER to start', centerX, boxY + boxHeight - 25);
-            } else {
-                ctx.fillStyle = '#0a0';
-                ctx.fillText('Press ENTER to generate, ESC to cancel', centerX, boxY + boxHeight - 25);
-            }
             ctx.restore();
         }
 
@@ -9681,91 +9063,6 @@
             menuButtons.push({ ...backRect, onClick: () => startTransition(GAME_STATES.MENU, 500) });
         }
 
-        function renderLeaderboardOverlay() {
-            menuButtons = [];
-            const centerX = screenWidth / 2;
-            const centerY = screenHeight / 2;
-            const boxWidth = 520;
-            const boxHeight = 500;
-            const boxX = centerX - boxWidth / 2;
-            const boxY = centerY - boxHeight / 2;
-            drawMenuPanel(boxX, boxY, boxWidth, boxHeight, 'GLOBAL LEADERBOARD');
-
-            const stats = cachedGlobalStats;
-            ctx.textAlign = 'center';
-            if (!stats || !stats.leaderboard || !stats.totals) {
-                ctx.font = '14px Courier New';
-                ctx.fillStyle = '#0a0';
-                ctx.fillText('Fetching latest scores...', centerX, boxY + 90);
-            } else {
-                ctx.font = '12px Courier New';
-                ctx.fillStyle = '#0a0';
-                ctx.fillText(`Total Kills: ${stats.totals.kills}  •  Deaths: ${stats.totals.deaths}  •  Missions: ${stats.totals.missionsCompleted}`, centerX, boxY + 70);
-
-                ctx.font = 'bold 14px Courier New';
-                ctx.fillStyle = '#0f0';
-                ctx.fillText('TOP PILOTS', centerX, boxY + 95);
-
-                // Scrollable leaderboard
-                const visibleCount = 9; // Reduced to fit mission/map info per entry
-                const totalEntries = stats.leaderboard.length;
-                const maxScroll = Math.max(0, totalEntries - visibleCount);
-                leaderboardScrollOffset = Math.max(0, Math.min(maxScroll, leaderboardScrollOffset));
-
-                ctx.font = '12px Courier New';
-                ctx.textAlign = 'left';
-                let y = boxY + 125;
-                const listX = boxX + 40;
-                const scoreX = boxX + boxWidth - 40;
-
-                // Show scroll indicator if there are more entries
-                if (totalEntries > visibleCount) {
-                    ctx.textAlign = 'center';
-                    ctx.fillStyle = '#0a0';
-                    ctx.font = '11px Courier New';
-                    ctx.fillText(`Showing ${leaderboardScrollOffset + 1}-${Math.min(leaderboardScrollOffset + visibleCount, totalEntries)} of ${totalEntries}  (↑/↓ to scroll)`, centerX, boxY + 112);
-                    ctx.font = '12px Courier New';
-                    ctx.textAlign = 'left';
-                }
-
-                for (let i = leaderboardScrollOffset; i < Math.min(leaderboardScrollOffset + visibleCount, totalEntries); i++) {
-                    const entry = stats.leaderboard[i];
-                    const rank = i + 1;
-                    ctx.fillStyle = rank <= 3 ? '#ff0' : '#0f0';
-                    ctx.fillText(`${rank}.`, listX, y);
-                    ctx.fillStyle = '#0f0';
-                    ctx.fillText(entry.name.substring(0, 18), listX + 30, y);
-                    ctx.textAlign = 'right';
-                    ctx.fillStyle = '#0c0';
-                    ctx.fillText(entry.score.toLocaleString(), scoreX, y);
-                    ctx.textAlign = 'left';
-                    
-                    // Show mission/map info below each entry
-                    ctx.font = '10px Courier New';
-                    ctx.fillStyle = '#666';
-                    const missionInfo = entry.mission ? `Mission ${entry.mission}` : 'Free Play';
-                    const mapInfo = entry.map ? `Map ${entry.map}` : '?';
-                    const killsInfo = entry.kills !== undefined ? `${entry.kills} kills` : '';
-                    const detailText = killsInfo ? `${missionInfo} • ${mapInfo} • ${killsInfo}` : `${missionInfo} • ${mapInfo}`;
-                    ctx.fillText(detailText, listX + 30, y + 12);
-                    ctx.font = '12px Courier New';
-                    
-                    y += 38; // Increased spacing to fit the extra line
-                }
-
-                if (stats.leaderboard.length === 0) {
-                    ctx.textAlign = 'center';
-                    ctx.fillStyle = '#0a0';
-                    ctx.fillText('No scores yet - be the first!', centerX, boxY + 150);
-                }
-            }
-
-            const backRect = { x: boxX + 160, y: boxY + boxHeight - 50, width: boxWidth - 320, height: 34 };
-            const backHover = hitTest(backRect, mouseX, mouseY);
-            drawMenuButton('BACK TO MENU', backRect, false, backHover);
-            menuButtons.push({ ...backRect, onClick: () => startTransition(GAME_STATES.MENU, 500) });
-        }
-
         function renderHowToOverlay() {
             menuButtons = [];
             const centerX = screenWidth / 2;
@@ -9846,8 +9143,6 @@
             ctx.fillText('M - Weather   N - Night Vision   B - Sound', boxX + 30, y);
             y += 16;
             ctx.fillText('ESC - Pause   H - Toggle Controls   F1 - Tips', boxX + 30, y);
-            y += 16;
-            ctx.fillText('G - Generate AI Mission (in menu)', boxX + 30, y);
 
             // === TARGETING INFO ===
             y += 24;
@@ -9989,8 +9284,7 @@
                 ctx.fillText('[ENTER] Launch Mission', centerX - 100, instructionY);
             }
             ctx.fillStyle = '#888';
-            const backLabel = pendingAIMission ? '[ESC] Back to Menu' : '[ESC] Back to Campaign';
-            ctx.fillText(backLabel, centerX + 100, instructionY);
+            ctx.fillText('[ESC] Back to Campaign', centerX + 100, instructionY);
             ctx.restore();
         }
         
@@ -10156,12 +9450,7 @@
             ctx.textAlign = 'center';
             
             const blinkOn = Math.floor(performance.now() / 500) % 2 === 0;
-            if (activeAIMission) {
-                if (blinkOn) {
-                    ctx.fillStyle = '#0f0';
-                    ctx.fillText('[ENTER] Return to Menu', centerX, boxY + boxHeight - 35);
-                }
-            } else if (getCampaignMissionIndices().indexOf(currentMissionIndex) < getCampaignMissionIndices().length - 1) {
+            if (getCampaignMissionIndices().indexOf(currentMissionIndex) < getCampaignMissionIndices().length - 1) {
                 if (blinkOn) {
                     ctx.fillStyle = '#0f0';
                     ctx.fillText('[ENTER] Next Mission', centerX, boxY + boxHeight - 40);
@@ -10481,13 +9770,8 @@
                 renderSettingsOverlay();
             } else if (gameState === GAME_STATES.ACHIEVEMENTS) {
                 renderAchievementsOverlay();
-            } else if (gameState === GAME_STATES.LEADERBOARD) {
-                refreshGlobalStatsIfNeeded();
-                renderLeaderboardOverlay();
             } else if (gameState === GAME_STATES.HOWTO) {
                 renderHowToOverlay();
-            } else if (gameState === GAME_STATES.MISSION_GENERATOR) {
-                renderMissionGeneratorOverlay();
             } else if (gameState === GAME_STATES.CUSTOM_MISSION) {
                 renderCustomMissionOverlay();
             } else if (gameState === GAME_STATES.BRIEFING) {
@@ -10499,13 +9783,8 @@
                 renderTargets(camera);
                 renderExplosions(camera);
                 renderHUD();
-                // Victory overlay first (has dark background)
+                // Victory overlay
                 renderVictoryOverlay();
-                // Leaderboard on top of overlay (top-right corner)
-                refreshGlobalStatsIfNeeded();
-                if (cachedGlobalStats) {
-                    renderLeaderboard(cachedGlobalStats);
-                }
             } else if (gameState === GAME_STATES.DEFEAT) {
                 // Render game scene in background
                 renderTargets(camera);
@@ -17078,10 +16357,8 @@
                 state === GAME_STATES.FREEPLAY ||
                 state === GAME_STATES.SETTINGS ||
                 state === GAME_STATES.ACHIEVEMENTS ||
-                state === GAME_STATES.LEADERBOARD ||
                 state === GAME_STATES.HOWTO ||
-                state === GAME_STATES.BRIEFING ||
-                state === GAME_STATES.MISSION_GENERATOR;
+                state === GAME_STATES.BRIEFING;
         }
         
         // ============================================

@@ -30,14 +30,12 @@ export type GameState =
 	| 'freeplay'
 	| 'settings'
 	| 'achievements'
-	| 'leaderboard'
 	| 'howto'
 	| 'briefing'
 	| 'playing'
 	| 'paused'
 	| 'victory'
 	| 'defeat'
-	| 'mission_generator'
 	| 'custom_mission';
 
 /**
